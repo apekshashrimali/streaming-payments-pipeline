@@ -1,0 +1,5 @@
+services:
+  kafka:
+    image: apache/kafka:3.8.0   # single-node KRaft broker, listens on localhost:9092
+    ports:
+      - "9092:9092"
