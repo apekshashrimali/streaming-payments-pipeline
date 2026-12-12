@@ -1,1 +1,1 @@
-# KAFKAStreaming
+# streaming-payments-pipeline
