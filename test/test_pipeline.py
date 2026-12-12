@@ -9,7 +9,7 @@ from pyspark.sql import SparkSession
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from events import generate_events  # noqa: E402
-from stream_job import start_queries  # noqa: E402
+from stream_job import build_spark, parse_pairs, start_queries  # noqa: E402
 from transforms import parse_events  # noqa: E402
 
 
@@ -78,3 +78,16 @@ def test_streaming_dedupe_window_and_dead_letter(spark):
     assert wins[("M001", "2026-12-01 10:00:00")][1] == 30.0
     # documented trade-off: events older than the watermark are dropped by the stateful dedup too
     assert payments.filter("event_id = 'E6'").count() == 0
+
+
+def test_parse_pairs_splits_on_first_equals():
+    assert parse_pairs(["a=b", "sasl.jaas.config=x required k=\"v\";"]) == {
+        "a": "b", "sasl.jaas.config": 'x required k="v";'}
+    assert parse_pairs(None) == {}
+    with pytest.raises(ValueError):
+        parse_pairs(["no-equals"])
+
+
+def test_parquet_session_needs_no_delta_jars(spark):
+    s = build_spark("parquet")
+    assert "Delta" not in s.conf.get("spark.sql.extensions", "")

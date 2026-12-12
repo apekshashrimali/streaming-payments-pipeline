@@ -22,21 +22,48 @@ producer.py --> Kafka topic "payments" --> stream_job.py (Spark Structured Strea
 - **Late events are dropped.** An event older than the watermark is dropped from both the dedup state and the windows (the tests assert this). A production version would write late events to a separate table for backfill, or use a larger watermark.
 - **Dedup is time-bounded.** A duplicate arriving after the watermark is not detected.
 - **Finalization delay.** A window appears only after the watermark passes it, so output lags by the window size plus the watermark.
-- **Delta output.** The job defaults to Delta, which is not tested in this repo; the tests use parquet through the same code path.
+- **Delta output.** Delta output is not tested in this repo; the tests and the cloud demo use parquet through the same code path.
 
 ## Run the tests (no Kafka needed)
     pip install -r requirements.txt
-    pytest -q tests
+    pytest -q test
 
 The streaming test feeds files through the same job code in order, injects a duplicate, a malformed message and a late event, and checks the dead letter table, the de-duplicated table and the window totals.
 
-## Run with Kafka
+## Run in the cloud with Kafka (nothing to install)
+Use a GitHub Codespace, a browser-based VS Code with Java, Python and Docker (see `.devcontainer/`).
+
+1. On this repo: **Code > Codespaces > Create codespace on main**.
+2. In the terminal: `./scripts/demo.sh` (optional argument: number of events, default 3000).
+
+The script starts a Kafka broker in Docker, sends synthetic events, runs the Spark job once over everything
+(`--trigger availableNow`, parquet output), and prints the row count of each table plus the window totals.
+Stop the Codespace when you finish, since the free allowance is limited.
+
+Explore on your own: open the producer in `src/events.py`, change `dup_rate`, `late_rate` or `bad_rate`, rerun, and
+watch the dead letter and window tables change.
+
+## Optional: managed Kafka (Confluent Cloud example)
+Create a cluster and an API key in Confluent Cloud, create a topic `payments`, then from the Codespace:
+
+    export KAFKA_BOOTSTRAP=<bootstrap-server>:9092 KEY=<api-key> SECRET=<api-secret>
+    python src/producer.py --bootstrap $KAFKA_BOOTSTRAP --config security.protocol=SASL_SSL \
+      --config sasl.mechanisms=PLAIN --config sasl.username=$KEY --config sasl.password=$SECRET
+    spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.13:$(python -c "import pyspark;print(pyspark.__version__)") \
+      src/stream_job.py --format parquet --trigger availableNow --bootstrap $KAFKA_BOOTSTRAP \
+      --kafka-option security.protocol=SASL_SSL --kafka-option sasl.mechanism=PLAIN \
+      --kafka-option "sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username=\"$KEY\" password=\"$SECRET\";"
+
+Never commit keys. Check the provider's current free tier and trial terms before signing up, and delete the cluster when done.
+
+## Run on your own machine
     docker compose up -d
     python src/producer.py --n 5000
-    spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.13:<spark-version>,io.delta:delta-spark_2.13:<delta-version> \
-      src/stream_job.py --out /tmp/lake --checkpoints /tmp/checkpoints
+    spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.13:<spark-version> src/stream_job.py --format parquet
 
-Match the package versions to your Spark and Delta releases. This Kafka run has not been executed in the repo's CI, so check it on your machine and report any version issues.
+Use `--format delta` only with a matching `io.delta:delta-spark` package added to `--packages`.
+
+**Verification status:** the unit and streaming tests pass locally and are set to run in GitHub Actions. The Docker, Codespaces and managed-Kafka steps above have not been run end to end yet; confirm them and fix any version issues before relying on them.
 
 ## Ideas to extend
 Schema Registry with Avro, a side output for late events, MERGE-based upserts, metrics on lag and dead letter rate, and Iceberg as the table format.

@@ -28,23 +28,50 @@ def start_queries(raw_stream, out_dir, ckpt_dir, fmt="delta", trigger=None):
     return [sink(dead, "dead_letter"), sink(deduped, "payments"), sink(wins, "merchant_windows")]
 
 
+def parse_pairs(pairs):
+    """['a=b', 'c=d=e'] -> {'a': 'b', 'c': 'd=e'} (split on the first '=' only)."""
+    out = {}
+    for p in pairs or []:
+        k, _, v = p.partition("=")
+        if not k or not _:
+            raise ValueError(f"expected key=value, got: {p!r}")
+        out[k] = v
+    return out
+
+
+def build_spark(fmt="delta"):
+    builder = SparkSession.builder.appName("streaming-payments")
+    if fmt == "delta":  # Delta jars must be on the classpath (spark-submit --packages ...)
+        builder = (builder.config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
+                   .config("spark.sql.catalog.spark_catalog",
+                           "org.apache.spark.sql.delta.catalog.DeltaCatalog"))
+    return builder.getOrCreate()
+
+
+def read_kafka(spark, bootstrap, topic, options=None):
+    """options are passed to Kafka with the 'kafka.' prefix, e.g. security.protocol=SASL_SSL."""
+    reader = (spark.readStream.format("kafka")
+              .option("kafka.bootstrap.servers", bootstrap).option("subscribe", topic)
+              .option("startingOffsets", "earliest").option("failOnDataLoss", "false"))
+    for k, v in (options or {}).items():
+        reader = reader.option(f"kafka.{k}", v)
+    return reader.load().selectExpr("CAST(value AS STRING) AS value")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--bootstrap", default="localhost:9092")
     p.add_argument("--topic", default="payments")
     p.add_argument("--out", default="/tmp/lake")
     p.add_argument("--checkpoints", default="/tmp/checkpoints")
-    p.add_argument("--format", default="delta")
-    p.add_argument("--trigger", default="10 seconds")
+    p.add_argument("--format", default="delta", choices=["delta", "parquet"])
+    p.add_argument("--trigger", default="10 seconds",
+                   help="e.g. '10 seconds', or 'availableNow' to process what is there and stop")
+    p.add_argument("--kafka-option", action="append", default=[], metavar="KEY=VALUE",
+                   help="repeatable, e.g. security.protocol=SASL_SSL")
     a = p.parse_args()
-    spark = (SparkSession.builder.appName("streaming-payments")
-             .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
-             .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
-             .getOrCreate())
-    raw = (spark.readStream.format("kafka")
-           .option("kafka.bootstrap.servers", a.bootstrap).option("subscribe", a.topic)
-           .option("startingOffsets", "earliest").option("failOnDataLoss", "false").load()
-           .selectExpr("CAST(value AS STRING) AS value"))
+    spark = build_spark(a.format)
+    raw = read_kafka(spark, a.bootstrap, a.topic, parse_pairs(a.kafka_option))
     queries = start_queries(raw, a.out, a.checkpoints, a.format, a.trigger)
     for q in queries:
         q.awaitTermination()
